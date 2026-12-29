@@ -182,4 +182,34 @@ def test_get_waves_fromR(lambda1, lambda2, R, reference):
 #############################
 
 
+testdata = [
+    (np.array([0.5, 0.5]), {}, np.array([True])),
+    (np.array([0.0, 0.5]), {}, np.array([True])),
+    (np.array([1.0, 0.0]), {}, np.array([True])),
+    (np.array([-0.5, 0.5]), {}, np.array([False])),
+    (np.array([-0.5, 0.5]), {'monotonically_decreasing': False}, np.array([True])),
+    (np.array([-0.5, 0.5]), {'positive': False, 'monotonically_decreasing': True}, np.array([False])),
+    (np.array([1.5, 0.5]), {'positive': False, 'monotonically_decreasing': True}, np.array([True])),
+    (np.array([1.5, 0.5]), {}, np.array([False])),
+    (np.array([0.5, -0.5]), {}, np.array([False])),
+    (np.array([[0.5, 0.5], [-0.5, 0.5], [1.5, 0.5]]), {}, np.array([True, False, False])),
+]
+
+@pytest.mark.parametrize('params,kwargs,reference', testdata)
+def test_check_power2_ldcs(params, kwargs, reference):
+    result = sail.check_power2_ldcs(params, **kwargs)
+    np.testing.assert_equal(result, reference)
+
+
+def test_get_wrms_power2_rejects_negative_c():
+    mu = np.linspace(0.1, 1.0, 10)
+    ints = np.ones_like(mu)
+    weights = np.ones_like(mu)
+    wrms = sail.get_wrms_power2(np.array([-0.5, 0.5]), mu, ints, weights)
+    assert np.isinf(wrms)
+
+
+#############################
+
+
 

@@ -292,7 +292,7 @@ def check_power2_ldcs(params, coeffs_type='original', finite=True, positive=True
         cond = np.column_stack([cond, cond2])
     if monotonically_decreasing:
         cond3 = (c >= 0.0) #monotonically decreasing
-        cond = np.column_stack([cond, cond2])
+        cond = np.column_stack([cond, cond3])
     cond = cond.all(axis=1)
     return cond
 
