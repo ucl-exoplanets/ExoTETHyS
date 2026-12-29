@@ -2053,6 +2053,48 @@ def rescale_and_weights(mu, intensities, stellar_models_grid, user_geometry='pp'
         return mu, intensities, weights_dr
 
 
+def get_linear_ldcs(basis, intscut, weights, check_ldcs_function, margin=1e-12):
+    """
+    This function computes the limb-darkening coefficients of a law that is linear in the coefficients,
+    I(mu)/I(1) = 1.0 - sum_n c_n*basis_n(mu), by minimizing the weighted sum of squared residuals
+    subject to the physical constraints (A) positive, sum_n c_n <= 1, and (B) monotonically decreasing profile,
+    c_1 >= 0 and sum_n n*c_n >= 0 (see e.g. check_claret4_ldcs).
+    The unconstrained weighted least-squares solution is returned if it satisfies the constraints.
+    Otherwise, the least-squares problem is solved for each subset of constraints taken as equalities
+    (with a negligible margin inside the allowed region); the problem is convex,
+    so the allowed solution with the smallest residuals is the constrained optimum.
+
+    :param np.array basis: 2D array with the functions basis_n(mu) as columns
+    :param np.array intscut: 1D array with normalized model intensities at the mu values
+    :param np.array weights: 1D array of weights for the fitting algorithm
+    :param function check_ldcs_function: function that checks the physical constraints (e.g. check_claret4_ldcs)
+    :argument float margin: margin inside the allowed region for the active constraints (default is 1e-12)
+    :return: the limb-darkening coefficients
+    :rtype: np.array
+    """
+    nc = np.shape(basis)[1]
+    sqrt_weights = np.sqrt(weights)
+    a_matrix = basis*sqrt_weights[:,np.newaxis]
+    b_vector = (1.0-intscut)*sqrt_weights
+    ldcs = np.linalg.lstsq(a_matrix, b_vector, rcond=None)[0]
+    if check_ldcs_function(np.atleast_2d(ldcs))[0]:
+        return ldcs
+    cons_matrix = np.vstack([ -np.ones(nc), np.eye(nc)[0], 1.0+np.arange(nc) ])
+    cons_vector = np.array([ -1.0, 0.0, 0.0 ]) + margin
+    best_ldcs = None
+    best_chi2 = np.inf
+    for active in [[0], [1], [2], [0, 1], [0, 2], [1, 2], [0, 1, 2]]:
+        g_matrix = cons_matrix[active,:]
+        h_vector = cons_vector[active]
+        ldcs = np.linalg.lstsq(g_matrix, h_vector, rcond=None)[0]
+        null_space = np.linalg.svd(g_matrix)[2][np.linalg.matrix_rank(g_matrix):].T
+        if np.shape(null_space)[1]>0:
+            ldcs = ldcs + np.dot(null_space, np.linalg.lstsq(np.dot(a_matrix, null_space), b_vector - np.dot(a_matrix, ldcs), rcond=None)[0])
+        chi2 = np.sum((np.dot(a_matrix, ldcs) - b_vector)**2)
+        if chi2<best_chi2 and check_ldcs_function(np.atleast_2d(ldcs))[0]:
+            best_ldcs = ldcs
+            best_chi2 = chi2
+    return best_ldcs
 
 
 
@@ -2082,14 +2124,10 @@ def get_limb_darkening_coefficients(integ_dict, limb_darkening_laws, stellar_mod
         ldc_dict['passbands'][passband]['laws'] = {}
         if 'claret4' in limb_darkening_laws:
             ldc_dict['passbands'][passband]['laws']['claret4'] = {}
-            conv = False
-            params = np.array((0.9, -0.5, 0.9, -0.5))
-            while conv==False:
-                ldc_claret4 = minimize(get_wrms_claret4, params, args=(res_mu, res_integ_ints, weights), method='nelder-mead', options={'xatol':1e-8,'maxfev':10000,'disp':False})
-                conv = ldc_claret4.success
-                params = ldc_claret4.x
-            ldc_dict['passbands'][passband]['laws']['claret4']['coefficients'] = ldc_claret4.x
-            ldc_dict['passbands'][passband]['laws']['claret4']['weighted_rms_res'] = np.sqrt(ldc_claret4.fun)
+            basis = np.column_stack([ 1.0-res_mu**0.5, 1.0-res_mu, 1.0-res_mu**1.5, 1.0-res_mu**2.0 ])
+            ldc_claret4 = get_linear_ldcs(basis, res_integ_ints, weights, check_claret4_ldcs)
+            ldc_dict['passbands'][passband]['laws']['claret4']['coefficients'] = ldc_claret4
+            ldc_dict['passbands'][passband]['laws']['claret4']['weighted_rms_res'] = np.sqrt(get_wrms_claret4(ldc_claret4, res_mu, res_integ_ints, weights))
         if 'power2' in limb_darkening_laws:
             ldc_dict['passbands'][passband]['laws']['power2'] = {}
             conv = False
@@ -2102,24 +2140,16 @@ def get_limb_darkening_coefficients(integ_dict, limb_darkening_laws, stellar_mod
             ldc_dict['passbands'][passband]['laws']['power2']['weighted_rms_res'] = np.sqrt(ldc_power2.fun)
         if 'square_root' in limb_darkening_laws:
             ldc_dict['passbands'][passband]['laws']['square_root'] = {}
-            conv = False
-            params = np.array((0.9, -0.2))
-            while conv==False:
-                ldc_square_root = minimize(get_wrms_square_root, params, args=(res_mu, res_integ_ints, weights), method='nelder-mead', options={'xatol':1e-8,'maxfev':10000,'disp':False})
-                conv = ldc_square_root.success
-                params = ldc_square_root.x
-            ldc_dict['passbands'][passband]['laws']['square_root']['coefficients'] = ldc_square_root.x
-            ldc_dict['passbands'][passband]['laws']['square_root']['weighted_rms_res'] = np.sqrt(ldc_square_root.fun)
+            basis = np.column_stack([ 1.0-res_mu**0.5, 1.0-res_mu ])
+            ldc_square_root = get_linear_ldcs(basis, res_integ_ints, weights, check_square_root_ldcs)
+            ldc_dict['passbands'][passband]['laws']['square_root']['coefficients'] = ldc_square_root
+            ldc_dict['passbands'][passband]['laws']['square_root']['weighted_rms_res'] = np.sqrt(get_wrms_square_root(ldc_square_root, res_mu, res_integ_ints, weights))
         if 'quadratic' in limb_darkening_laws:
             ldc_dict['passbands'][passband]['laws']['quadratic'] = {}
-            conv = False
-            params = np.array((0.9, -0.2))
-            while conv==False:
-                ldc_quadratic = minimize(get_wrms_quadratic, params, args=(res_mu, res_integ_ints, weights), method='nelder-mead', options={'xatol':1e-8,'maxfev':10000,'disp':False})
-                conv = ldc_quadratic.success
-                params = ldc_quadratic.x
-            ldc_dict['passbands'][passband]['laws']['quadratic']['coefficients'] = ldc_quadratic.x
-            ldc_dict['passbands'][passband]['laws']['quadratic']['weighted_rms_res'] = np.sqrt(ldc_quadratic.fun)
+            basis = np.column_stack([ 1.0-res_mu, (1.0-res_mu)**2.0 ])
+            ldc_quadratic = get_linear_ldcs(basis, res_integ_ints, weights, check_quadratic_ldcs)
+            ldc_dict['passbands'][passband]['laws']['quadratic']['coefficients'] = ldc_quadratic
+            ldc_dict['passbands'][passband]['laws']['quadratic']['weighted_rms_res'] = np.sqrt(get_wrms_quadratic(ldc_quadratic, res_mu, res_integ_ints, weights))
         if 'linear' in limb_darkening_laws:
             ldc_dict['passbands'][passband]['laws']['linear'] = {}
             conv = False
@@ -2133,25 +2163,17 @@ def get_limb_darkening_coefficients(integ_dict, limb_darkening_laws, stellar_mod
         if 'gen_poly' in limb_darkening_laws:
             for n in gen_poly_orders:
                 ldc_dict['passbands'][passband]['laws']['gen_poly'+str(n)] = {}
-                conv = False
-                params = 0.5*np.ones(n)/n
-                while conv==False:
-                    ldc_gen_poly = minimize(get_wrms_gen_poly, params, args=(res_mu, res_integ_ints, weights), method='nelder-mead', options={'xatol':1e-8,'maxfev':10000,'disp':False})
-                    conv = ldc_gen_poly.success
-                    params = ldc_gen_poly.x
-                ldc_dict['passbands'][passband]['laws']['gen_poly'+str(n)]['coefficients'] = ldc_gen_poly.x
-                ldc_dict['passbands'][passband]['laws']['gen_poly'+str(n)]['weighted_rms_res'] = np.sqrt(ldc_gen_poly.fun)
+                basis = np.column_stack([ 1.0-res_mu**(k+1.0) for k in range(n) ])
+                ldc_gen_poly = get_linear_ldcs(basis, res_integ_ints, weights, check_gen_poly_ldcs)
+                ldc_dict['passbands'][passband]['laws']['gen_poly'+str(n)]['coefficients'] = ldc_gen_poly
+                ldc_dict['passbands'][passband]['laws']['gen_poly'+str(n)]['weighted_rms_res'] = np.sqrt(get_wrms_gen_poly(ldc_gen_poly, res_mu, res_integ_ints, weights))
         if 'gen_claret' in limb_darkening_laws:
             for n in gen_claret_orders:
                 ldc_dict['passbands'][passband]['laws']['gen_claret'+str(n)] = {}
-                conv = False
-                params = 0.5*np.ones(n)/n
-                while conv==False:
-                    ldc_gen_claret = minimize(get_wrms_gen_claret, params, args=(res_mu, res_integ_ints, weights), method='nelder-mead', options={'xatol':1e-8,'maxfev':10000,'disp':False})
-                    conv = ldc_gen_claret.success
-                    params = ldc_gen_claret.x
-                ldc_dict['passbands'][passband]['laws']['gen_claret'+str(n)]['coefficients'] = ldc_gen_claret.x
-                ldc_dict['passbands'][passband]['laws']['gen_claret'+str(n)]['weighted_rms_res'] = np.sqrt(ldc_gen_claret.fun)
+                basis = np.column_stack([ 1.0-res_mu**((k+1.0)/2.0) for k in range(n) ])
+                ldc_gen_claret = get_linear_ldcs(basis, res_integ_ints, weights, check_gen_claret_ldcs)
+                ldc_dict['passbands'][passband]['laws']['gen_claret'+str(n)]['coefficients'] = ldc_gen_claret
+                ldc_dict['passbands'][passband]['laws']['gen_claret'+str(n)]['weighted_rms_res'] = np.sqrt(get_wrms_gen_claret(ldc_gen_claret, res_mu, res_integ_ints, weights))
     return ldc_dict
         
 

@@ -183,3 +183,50 @@ def test_get_waves_fromR(lambda1, lambda2, R, reference):
 
 
 
+mu_atlas = np.array([1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.25, 0.2, 0.15, 0.125, 0.1, 0.075, 0.05, 0.025, 0.01])
+
+testdata = [
+    ('claret4', [0.2858, -0.2605, 0.1879, -0.0539]),
+    ('claret4', [0.5134, -0.0995, 0.5104, -0.2756]),
+    ('square_root', [0.05, 0.4]),
+    ('quadratic', [0.4, 0.25]),
+    ('gen_claret', [0.2858, -0.2605, 0.1879, -0.0539, 0.01]),
+    ('gen_poly', [0.5, 0.1, -0.05, 0.02, 0.01]),
+]
+
+@pytest.mark.parametrize('law,coefficients', testdata)
+def test_get_limb_darkening_coefficients_exact_profile(law, coefficients):
+    # The model intensities follow the law with allowed coefficients, so the fit must recover them exactly.
+    n = len(coefficients)
+    intensities = sail.get_intensities_from_ldcs(mu_atlas, np.array(coefficients), law)[0]
+    ldc_dict = sail.get_limb_darkening_coefficients({'mu': mu_atlas, 'pb': intensities}, [law], 'Atlas_2000', [n], [n])
+    key = law + str(n) if law.startswith('gen_') else law
+    result = ldc_dict['passbands']['pb']['laws'][key]
+    np.testing.assert_allclose(result['coefficients'], coefficients, atol=1e-6)
+    assert result['weighted_rms_res'] < 1e-8
+
+
+testdata = [
+    [-0.2, 1.2, -0.3, 0.1],
+    [0.5, 0.5, 0.5, -1.0],
+    [0.9, -1.0, 2.0, -0.5],
+]
+
+@pytest.mark.parametrize('coefficients', testdata)
+def test_get_linear_ldcs_constrained(coefficients):
+    # The model intensities follow the claret4 law with coefficients that violate the constraints:
+    # the result must be allowed and no nearby allowed coefficients may give smaller residuals.
+    intensities = sail.get_intensities_from_ldcs(mu_atlas, np.array(coefficients), 'claret4', positive=False, monotonically_decreasing=False)[0]
+    mu, intensities, weights = sail.rescale_and_weights(mu_atlas, intensities, 'Atlas_2000')
+    basis = np.column_stack([ 1.0-mu**0.5, 1.0-mu, 1.0-mu**1.5, 1.0-mu**2.0 ])
+    result = sail.get_linear_ldcs(basis, intensities, weights, sail.check_claret4_ldcs)
+    assert sail.check_claret4_ldcs(np.atleast_2d(result))[0]
+    wrms = sail.get_wrms_claret4(result, mu, intensities, weights)
+    rng = np.random.default_rng(1)
+    trials = result + rng.normal(size=(2000, 4))*np.logspace(-6, -1, 2000)[:,np.newaxis]
+    wrms_trials = np.array([sail.get_wrms_claret4(trial, mu, intensities, weights) for trial in trials])
+    assert np.isfinite(wrms_trials).any()
+    assert np.all(wrms_trials >= wrms*(1.0-1e-9))
+
+
+#############################
